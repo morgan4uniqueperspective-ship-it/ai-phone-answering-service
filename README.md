@@ -41,6 +41,15 @@ Traditional adaptive filters (NLMS, Kalman, etc.) estimate a linear echo path. S
 **Neural-assisted adaptive filters**
 - See Neural Kalman variants below.
 
+### DTLN-aec Architecture
+
+DTLN-aec (Westhausen & Meyer, ICASSP 2021) adapts the Dual-Signal Transformation LSTM Network to AEC. It uses two stacked separation cores:
+
+1. **Frequency-domain core**: STFT (32 ms frame / 8 ms shift at 16 kHz) of microphone and far-end (loopback) reference. Normalized log-power spectra are concatenated and fed to a 2-layer LSTM + dense + sigmoid that predicts a magnitude mask. The mask is applied to the microphone magnitude; the original microphone phase is used for iSTFT reconstruction.
+2. **Learned time-domain core**: A shared 1D-convolutional encoder produces a learned feature basis for the previous core’s output and the far-end signal. Another 2-layer LSTM predicts a mask in this domain; a decoder + overlap-add produces the final near-end estimate. This stage incorporates phase information that pure magnitude masking misses.
+
+Variants exist with 128 / 256 / 512 LSTM units per layer (~1.8 M / 3.9 M / 10.4 M parameters). Pretrained TFLite models are available and run in real time (execution typically < 8 ms hop on modest CPUs). The model expects a far-end reference and was trained on mixed real/synthetic echo data with noise and reverberation; it placed 3rd in the AEC Challenge of its year.
+
 ### Neural Kalman Variants
 
 Neural Kalman Filters (NKF / NeuralKalman) keep the classical frequency-domain adaptive Kalman filter (FDKF) structure but replace hand-tuned covariance / stepsize estimation with a tiny DNN (often ~5k parameters, RTF ≈ 0.09). The network can:
@@ -51,11 +60,11 @@ Neural Kalman Filters (NKF / NeuralKalman) keep the classical frequency-domain a
 They typically retain strong double-talk near-end speech preservation while improving reconvergence after echo-path changes. They still require a reference signal and usually some form of delay compensation.
 
 Questions to explore:
-- In a Twilio Media Streams bridge, what clean far-end reference signal do you actually possess for any of these deep learning AEC models?
-- How would delay alignment between the audio you sent and the residual that returns be handled (explicit TDE, soft attention alignment, or mark-based timing)?
-- Given PSTN µ-law 8 kHz and residual after the phone’s own AEC, which model family is most practical for sub-200 ms end-to-end latency and reliable double-talk on speakerphone calls?
-- When would simply gating the Realtime VAD during confirmed playback (via marks) be sufficient versus inserting a full neural AEC stage?
-- What residual nonlinear echo would still remain after a linear or Neural Kalman stage, and would a lightweight residual suppressor be enough?
+- In a Twilio Media Streams bridge, what clean far-end reference signal do you actually possess for a DTLN-aec-style model (or any of the other deep learning AEC models)?
+- How would the 16 kHz / 32 ms frame assumption of DTLN-aec map onto Twilio’s µ-law 8 kHz media, and what resampling and delay alignment would be required?
+- Given that DTLN-aec still needs an explicit or reasonably aligned reference, under what conditions would its dual-domain masking approach be preferable to a Neural Kalman + residual suppressor or to simple mark-gated VAD for speakerphone residual echo?
+- What residual nonlinear echo (speaker clipping, codec) would still remain after DTLN-aec on a typical PSTN speakerphone call, and would that be enough to cause false barge-in in the Realtime session?
+- When would simply gating the Realtime VAD during confirmed playback (via marks) be sufficient versus inserting a full neural AEC stage like DTLN-aec?
 
 ## Architecture Questions
 
