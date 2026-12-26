@@ -18,6 +18,19 @@ Questions to explore:
 - What happens if the buffer exceeds ~10 minutes (Twilio discards further media)?
 - How do marks + clear together let you both flush the buffer and know exactly what was played?
 
+## Deep Learning Echo Cancelers
+
+Traditional adaptive filters (NLMS, Kalman, etc.) estimate a linear echo path. Speakerphone residual echo on PSTN calls is often nonlinear (speaker distortion, codec effects). Recent work (2025-2026) explores:
+- End-to-end neural AEC (e.g., streaming E2E-AEC models that skip explicit delay estimation)
+- Hybrid linear + neural residual suppression
+- Neural-assisted adaptive filters (Neural Kalman, learned step-size)
+
+Questions to explore:
+- In a Twilio Media Streams bridge, what clean far-end reference signal do you actually possess for a neural AEC?
+- How would delay alignment between the audio you sent and the residual that returns be handled without an explicit TDE stage?
+- When would a lightweight hybrid residual suppressor be preferable to pure end-to-end models for real-time phone latency and double-talk preservation?
+- Could gating VAD during known playback (using marks) reduce the need for full neural AEC in this architecture?
+
 ## Architecture Questions
 
 - How will the bridge handle audio format conversion (Twilio µ-law 8kHz ↔ OpenAI expectations)?
