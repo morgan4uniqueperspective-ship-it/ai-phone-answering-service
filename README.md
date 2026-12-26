@@ -25,6 +25,22 @@ Traditional adaptive filters (NLMS, Kalman, etc.) estimate a linear echo path. S
 - Hybrid linear + neural residual suppression
 - Neural-assisted adaptive filters (Neural Kalman, learned step-size)
 
+### Model Families
+
+**End-to-end neural AEC**
+- Models such as E2E-AEC, DeepVQE, Align-CRUSE, DTLN-aec, CAGCRN learn a direct mapping from microphone + reference to clean near-end speech.
+- Many use cross-attention or learned soft alignment so they can tolerate unaligned inputs and avoid a separate TDE stage.
+- Strong perceptual scores on AEC Challenge data; some (Align-CRUSE, DeepVQE) have been deployed in production conferencing.
+- Typically higher parameter counts (hundreds of thousands to several million) and require careful causal/streaming design for low latency.
+
+**Hybrid linear + neural residual**
+- Classical adaptive filter (or Neural Kalman) first removes the linear component (20–30 dB ERLE), then a compact neural post-filter suppresses residual nonlinear echo and noise.
+- Examples: EchoFree (~278k params), various PFDKF + Bark-domain U-Net designs.
+- Often preferred for edge devices and better double-talk stability because the linear stage preserves near-end speech with little distortion.
+
+**Neural-assisted adaptive filters**
+- See Neural Kalman variants below.
+
 ### Neural Kalman Variants
 
 Neural Kalman Filters (NKF / NeuralKalman) keep the classical frequency-domain adaptive Kalman filter (FDKF) structure but replace hand-tuned covariance / stepsize estimation with a tiny DNN (often ~5k parameters, RTF ≈ 0.09). The network can:
@@ -35,11 +51,11 @@ Neural Kalman Filters (NKF / NeuralKalman) keep the classical frequency-domain a
 They typically retain strong double-talk near-end speech preservation while improving reconvergence after echo-path changes. They still require a reference signal and usually some form of delay compensation.
 
 Questions to explore:
-- In a Twilio Media Streams bridge, what clean far-end reference signal do you actually possess for a neural AEC or NKF?
-- How would delay alignment between the audio you sent and the residual that returns be handled without an explicit TDE stage?
-- When would a lightweight Neural Kalman + residual suppressor be preferable to pure end-to-end models for real-time phone latency and double-talk preservation?
-- Could gating VAD during known playback (using marks) reduce the need for full neural AEC in this architecture?
-- Given that NKF remains linear at its core, what residual nonlinear echo (speaker clipping, codec) would still require a subsequent neural post-filter?
+- In a Twilio Media Streams bridge, what clean far-end reference signal do you actually possess for any of these deep learning AEC models?
+- How would delay alignment between the audio you sent and the residual that returns be handled (explicit TDE, soft attention alignment, or mark-based timing)?
+- Given PSTN µ-law 8 kHz and residual after the phone’s own AEC, which model family is most practical for sub-200 ms end-to-end latency and reliable double-talk on speakerphone calls?
+- When would simply gating the Realtime VAD during confirmed playback (via marks) be sufficient versus inserting a full neural AEC stage?
+- What residual nonlinear echo would still remain after a linear or Neural Kalman stage, and would a lightweight residual suppressor be enough?
 
 ## Architecture Questions
 
