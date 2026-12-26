@@ -25,11 +25,21 @@ Traditional adaptive filters (NLMS, Kalman, etc.) estimate a linear echo path. S
 - Hybrid linear + neural residual suppression
 - Neural-assisted adaptive filters (Neural Kalman, learned step-size)
 
+### Neural Kalman Variants
+
+Neural Kalman Filters (NKF / NeuralKalman) keep the classical frequency-domain adaptive Kalman filter (FDKF) structure but replace hand-tuned covariance / stepsize estimation with a tiny DNN (often ~5k parameters, RTF ≈ 0.09). The network can:
+- Directly predict the Kalman gain per frequency bin
+- Estimate process and observation noise covariances
+- Model mild nonlinear loudspeaker distortion of the far-end reference
+
+They typically retain strong double-talk near-end speech preservation while improving reconvergence after echo-path changes. They still require a reference signal and usually some form of delay compensation.
+
 Questions to explore:
-- In a Twilio Media Streams bridge, what clean far-end reference signal do you actually possess for a neural AEC?
+- In a Twilio Media Streams bridge, what clean far-end reference signal do you actually possess for a neural AEC or NKF?
 - How would delay alignment between the audio you sent and the residual that returns be handled without an explicit TDE stage?
-- When would a lightweight hybrid residual suppressor be preferable to pure end-to-end models for real-time phone latency and double-talk preservation?
+- When would a lightweight Neural Kalman + residual suppressor be preferable to pure end-to-end models for real-time phone latency and double-talk preservation?
 - Could gating VAD during known playback (using marks) reduce the need for full neural AEC in this architecture?
+- Given that NKF remains linear at its core, what residual nonlinear echo (speaker clipping, codec) would still require a subsequent neural post-filter?
 
 ## Architecture Questions
 
