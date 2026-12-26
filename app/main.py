@@ -6,6 +6,7 @@ import json
 import asyncio
 import websockets
 from dotenv import load_dotenv
+from collections import deque
 
 load_dotenv()
 
@@ -22,19 +23,18 @@ async def incoming_call(request: Request):
     response = VoiceResponse()
     response.say("Connecting you to Unique Perspective 8.")
     connect = Connect()
-    # TODO: What public host will you use (ngrok, production URL)?
     connect.stream(url=f"wss://{request.url.hostname}/media-stream")
     response.append(connect)
     return Response(content=str(response), media_type="application/xml")
 
 @app.websocket("/media-stream")
 async def media_stream(websocket: WebSocket):
-    """Bridge Twilio Media Stream ↔ OpenAI Realtime API with barge-in support.
+    """Bridge with mark-based played-audio tracking.
     
-    Core interruption questions:
-    - When OpenAI emits input_audio_buffer.speech_started, how quickly can we stop playback?
-    - Why must we send Twilio 'clear' even if the model already cancelled its response?
-    - How do we compute audio_end_ms so the conversation history matches what the caller actually heard?
+    Questions:
+    - Why does a returned mark after clear mean the audio was *not* played?
+    - How can you name marks so they encode cumulative milliseconds of audio sent?
+    - What state must you keep yourself because Twilio does not distinguish played vs cleared marks?
     """
     await websocket.accept()
     if not OPENAI_API_KEY:
@@ -54,71 +54,95 @@ async def media_stream(websocket: WebSocket):
                     "voice": "alloy",
                     "input_audio_format": "g711_ulaw",
                     "output_audio_format": "g711_ulaw",
-                    "turn_detection": {
-                        "type": "server_vad",
-                        "interrupt_response": True  # default; model cancels on speech start
-                    }
+                    "turn_detection": {"type": "server_vad", "interrupt_response": True}
                 }
             }
             await openai_ws.send(json.dumps(session_update))
 
             stream_sid = None
             last_assistant_item = None
-            response_start_timestamp = None
-            latest_media_timestamp = 0
+            # Ledger: marks waiting to be acknowledged, each carrying ms of audio they represent
+            pending_marks = deque()  # list of (mark_name, cumulative_ms)
+            cumulative_audio_ms = 0
+            cleared = False  # True after we send clear, until next response starts
 
             async def twilio_to_openai():
-                nonlocal stream_sid, latest_media_timestamp
+                nonlocal stream_sid, cumulative_audio_ms, cleared
                 async for message in websocket.iter_text():
                     data = json.loads(message)
-                    if data.get("event") == "start":
+                    event = data.get("event")
+
+                    if event == "start":
                         stream_sid = data["start"]["streamSid"]
-                    elif data.get("event") == "media" and openai_ws.open:
-                        latest_media_timestamp = int(data["media"].get("timestamp", 0))
+
+                    elif event == "media" and openai_ws.open:
                         await openai_ws.send(json.dumps({
                             "type": "input_audio_buffer.append",
                             "audio": data["media"]["payload"]
                         }))
-                    # TODO: Track Twilio mark events to know what was actually played
+
+                    elif event == "mark" and stream_sid:
+                        # Twilio echoes the mark when the preceding media finished (or was cleared)
+                        mark_name = data.get("mark", {}).get("name")
+                        # If we recently sent clear, this mark is for unplayed audio
+                        if cleared:
+                            # Discard — caller never heard it
+                            while pending_marks and pending_marks[0][0] == mark_name:
+                                pending_marks.popleft()
+                        else:
+                            # Successfully played — advance the played-ms ledger
+                            while pending_marks and pending_marks[0][0] == mark_name:
+                                _, ms = pending_marks.popleft()
+                                # cumulative_audio_ms already includes this chunk
+                                pass  # in a real ledger you would confirm played_ms = ms
 
             async def openai_to_twilio():
-                nonlocal last_assistant_item, response_start_timestamp
+                nonlocal last_assistant_item, cumulative_audio_ms, cleared
                 async for message in openai_ws:
                     response = json.loads(message)
                     event_type = response.get("type")
 
                     if event_type == "response.created":
-                        # Track start of a new assistant response for truncation math
-                        response_start_timestamp = latest_media_timestamp
+                        cumulative_audio_ms = 0
+                        pending_marks.clear()
+                        cleared = False
 
                     elif event_type == "response.audio.delta" and stream_sid:
                         last_assistant_item = response.get("item_id")
+                        payload = response["delta"]
+                        # Rough duration: µ-law 8 kHz is 8 bytes per ms
+                        chunk_ms = len(payload) * 3 // 4 // 8  # base64 expansion approx
+                        cumulative_audio_ms += max(chunk_ms, 1)
+
                         await websocket.send_json({
                             "event": "media",
                             "streamSid": stream_sid,
-                            "media": {"payload": response["delta"]}
+                            "media": {"payload": payload}
                         })
-                        # Optional: send a mark after chunks so Twilio confirms playback
+                        # Send a mark named with the cumulative ms so we can recover the offset later
+                        mark_name = f"ms_{cumulative_audio_ms}"
+                        pending_marks.append((mark_name, cumulative_audio_ms))
+                        await websocket.send_json({
+                            "event": "mark",
+                            "streamSid": stream_sid,
+                            "mark": {"name": mark_name}
+                        })
 
                     elif event_type == "input_audio_buffer.speech_started" and stream_sid:
-                        # Barge-in detected — clear Twilio buffer immediately
+                        cleared = True
                         await websocket.send_json({
                             "event": "clear",
                             "streamSid": stream_sid
                         })
-                        # Truncate the assistant item so history matches what was heard
-                        if last_assistant_item and response_start_timestamp is not None:
-                            elapsed_ms = latest_media_timestamp - response_start_timestamp
+                        # Use the last confirmed played mark (or estimate) for truncate
+                        played_ms = pending_marks[0][1] if pending_marks else cumulative_audio_ms
+                        if last_assistant_item:
                             await openai_ws.send(json.dumps({
                                 "type": "conversation.item.truncate",
                                 "item_id": last_assistant_item,
                                 "content_index": 0,
-                                "audio_end_ms": max(0, elapsed_ms)
+                                "audio_end_ms": max(0, played_ms)
                             }))
-                        # Note: with interrupt_response=True the model may already have cancelled;
-                        # response.cancel is often unnecessary but safe to send if needed.
-
-                    # TODO: Handle response.done, transcripts, function calls, errors
 
             await asyncio.gather(twilio_to_openai(), openai_to_twilio())
     except WebSocketDisconnect:
